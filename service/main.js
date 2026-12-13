@@ -3,7 +3,7 @@ import http from "node:http";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // src/shared/relay-url.ts
@@ -123,11 +123,12 @@ var toTimestamp = (value) => {
   const numeric = asNumber(value);
   if (numeric !== null) {
     if (numeric <= 0) return null;
-    return numeric < 1e12 ? numeric * 1e3 : numeric;
+    const ms = numeric < 1e12 ? numeric * 1e3 : numeric;
+    return Math.round(ms);
   }
   if (typeof value === "string") {
     const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
+    return Number.isNaN(parsed) ? null : Math.round(parsed);
   }
   return null;
 };
@@ -470,7 +471,7 @@ var readQuotaRequest = (body) => {
 };
 var quotaCredential = (value) => {
   if (!isRecord2(value)) return null;
-  if (value.type === "api" && typeof value.key === "string" && value.key) {
+  if ((value.type === "api" || value.type === "key") && typeof value.key === "string" && value.key) {
     return { key: value.key, kind: "api" };
   }
   if (value.type === "oauth" && typeof value.access === "string" && value.access) {
@@ -503,7 +504,7 @@ var buildQuotaUsage = (input) => {
       for (const window of provider.windows) {
         add(provider.name, label(window.label), {
           usedPercent: window.usedPercent,
-          ...window.resetAt === null ? {} : { resetAt: window.resetAt },
+          ...window.resetAt === null || !Number.isFinite(window.resetAt) || window.resetAt < 0 ? {} : { resetAt: Math.round(window.resetAt) },
           ...historical || window.detail ? { valueLabel: truncate(historical + (window.detail ?? "")) } : {}
         });
       }
@@ -555,20 +556,96 @@ var buildQuotaUsage = (input) => {
 };
 
 // src/service/secrets.ts
+var MIN_SECRET_LENGTH = 4;
+var MAX_REGEX_SECRET_LENGTH = 128;
+var SAFE_PROTOCOL_KEYS = /* @__PURE__ */ new Set([
+  "id",
+  "name",
+  "ok",
+  "plan",
+  "balance",
+  "detail",
+  "windows",
+  "updatedAt",
+  "stale",
+  "error",
+  "fetchedAt",
+  "providers",
+  "relays",
+  "baseUrl",
+  "hasKey",
+  "providerId",
+  "enabled",
+  "kind",
+  "custom",
+  "usage",
+  "configured",
+  "usedPercent",
+  "remainingPercent",
+  "resetAt",
+  "resetAtText",
+  "valueLabel",
+  "planLabel",
+  "value",
+  "label",
+  "unit",
+  "key",
+  "raw",
+  "data",
+  "method",
+  "authHeader",
+  "authScheme",
+  "headers",
+  "body",
+  "mapping",
+  "balancePath",
+  "usedPath",
+  "limitPath",
+  "usedPercentPath",
+  "resetAtPath",
+  "planPath",
+  "detailPath",
+  "windowLabel",
+  "hasCredential",
+  "isCustomConfig"
+]);
+var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var buildMatcher = (secret) => {
+  if (secret.length <= MAX_REGEX_SECRET_LENGTH) {
+    const pattern = new RegExp(Array.from(secret, (char) => {
+      const encoded2 = [...Buffer.from(char)].map((byte) => `%${byte.toString(16).padStart(2, "0").replace(/[a-f]/g, (hex) => `[${hex}${hex.toUpperCase()}]`)}`).join("");
+      return `(?:${escapeRegExp(char)}|${encoded2}${char === " " ? "|\\+" : ""})`;
+    }).join(""), "g");
+    return (text) => text.replace(pattern, "{key}");
+  }
+  const encoded = encodeURIComponent(secret);
+  const formEncoded = encoded.replace(/%20/g, "+");
+  const variants = [.../* @__PURE__ */ new Set([secret, encoded, formEncoded, encoded.toLowerCase(), formEncoded.toLowerCase()])];
+  return (text) => {
+    let result = text;
+    for (const variant of variants) {
+      if (variant && result.includes(variant)) {
+        result = result.split(variant).join("{key}");
+      }
+    }
+    return result;
+  };
+};
 var sanitizeSecrets = (value, secrets) => {
-  const values = [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length);
-  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const patterns = values.map((secret) => new RegExp(Array.from(secret, (char) => {
-    const encoded = [...Buffer.from(char)].map((byte) => `%${byte.toString(16).padStart(2, "0").replace(/[a-f]/g, (hex) => `[${hex}${hex.toUpperCase()}]`)}`).join("");
-    return `(?:${escape(char)}|${encoded}${char === " " ? "|\\+" : ""})`;
-  }).join(""), "g"));
-  const redact2 = (text) => patterns.reduce((result, pattern) => result.replace(pattern, "{key}"), text);
+  const values = [...new Set(secrets)].filter((item) => typeof item === "string" && item.length >= MIN_SECRET_LENGTH).sort((a, b) => b.length - a.length);
+  if (values.length === 0) return value;
+  const matchers = values.map(buildMatcher);
+  const numericSet = new Set(values);
+  const redact2 = (text) => matchers.reduce((result, fn) => fn(result), text);
   const visit = (entry) => {
     if (typeof entry === "string") return redact2(entry);
-    if (typeof entry === "number" && values.includes(String(entry))) return null;
+    if (typeof entry === "number" && numericSet.has(String(entry))) return null;
     if (Array.isArray(entry)) return entry.map(visit);
     if (entry && typeof entry === "object") {
-      return Object.fromEntries(Object.entries(entry).map(([key, item]) => [redact2(key), visit(item)]));
+      return Object.fromEntries(Object.entries(entry).map(([key, item]) => [
+        SAFE_PROTOCOL_KEYS.has(key) ? key : redact2(key),
+        visit(item)
+      ]));
     }
     return entry;
   };
@@ -591,9 +668,30 @@ var OPENCODE_DB_FILE = path2.join(
 var CONFIG_DIR = path2.join(HOME, ".config", "openchamber", "balance");
 var CONFIG_FILE = path2.join(CONFIG_DIR, "config.json");
 var REQUEST_TIMEOUT_MS = 8e3;
+var PLACEHOLDER_INLINE_SECRETS = /* @__PURE__ */ new Set([
+  "ollama",
+  "none",
+  "empty",
+  "dummy",
+  "null",
+  "true",
+  "false",
+  "test",
+  "local",
+  "placeholder"
+]);
 var responseSecrets = new AsyncLocalStorage();
-var rememberSecret = (secret) => {
-  if (secret) responseSecrets.getStore()?.add(secret);
+var rememberSecret = (secret, options = {}) => {
+  if (!secret || secret.length < 4) return;
+  if (options.fromInlineConfig && PLACEHOLDER_INLINE_SECRETS.has(secret.trim().toLowerCase())) return;
+  responseSecrets.getStore()?.add(secret);
+};
+var tokenMatches = (header) => {
+  const expected = `Bearer ${token}`;
+  if (typeof header !== "string") return false;
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 };
 var safeResponse = (value) => sanitizeSecrets(value, responseSecrets.getStore() ?? []);
 var configRevision = 0;
@@ -659,13 +757,14 @@ var readStoreCredentials = async () => {
 };
 var readCredentials = async () => {
   const result = await readStoreCredentials();
+  for (const credential of Object.values(result)) rememberSecret(credential.key);
   const configs = readOpencodeProviderConfigs(resolveOpencodeConfigDir(HOME));
   for (const [id, cfg] of configs.entries()) {
     if (!(id in result) && cfg.inlineApiKey) {
       result[id] = { key: cfg.inlineApiKey, kind: "api" };
+      rememberSecret(cfg.inlineApiKey, { fromInlineConfig: true });
     }
   }
-  for (const credential of Object.values(result)) rememberSecret(credential.key);
   return result;
 };
 var firstCredential = (credentials, ids) => {
@@ -1022,6 +1121,7 @@ var buildProviders = async (previous, credentials, options = {}) => {
     ...relays.map((relay) => ({
       id: `relay:${relay.id}`,
       name: relay.name,
+      kind: relay.kind ?? "auto",
       run: () => fetchConnection(relay, credentials, { quotaMode: options.quotaMode })
     }))
   ];
@@ -1033,6 +1133,7 @@ var buildProviders = async (previous, credentials, options = {}) => {
         return safeResponse({
           id: job.id,
           name: job.name,
+          ...job.kind ? { kind: job.kind } : {},
           ok: true,
           plan: contribution.plan ?? null,
           balance: contribution.balance ?? null,
@@ -1042,7 +1143,8 @@ var buildProviders = async (previous, credentials, options = {}) => {
           stale: false
         });
       } catch (error) {
-        return safeResponse(failedProvider(job.id, job.name, describeError(error), previous.find((provider) => provider.id === job.id)));
+        const failed = failedProvider(job.id, job.name, describeError(error), previous.find((provider) => provider.id === job.id));
+        return safeResponse(job.kind ? { ...failed, kind: job.kind } : failed);
       }
     })
   );
@@ -1124,10 +1226,11 @@ var buildQuotaData = async (raw) => {
 function describeError(error) {
   if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) return "\u67E5\u8BE2\u8D85\u65F6\uFF0C\u8BF7\u7A0D\u540E\u5237\u65B0";
   if (error instanceof TypeError) return "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u670D\u52A1\u5730\u5740";
-  return error instanceof Error ? error.message : "\u67E5\u8BE2\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5";
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return "\u67E5\u8BE2\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5";
 }
 var json = (res, status, body) => {
-  res.writeHead(status, { "Content-Type": "application/json" });
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   res.end(JSON.stringify(safeResponse(body)));
 };
 var readBody = (req) => new Promise((resolve, reject) => {
@@ -1237,7 +1340,14 @@ var resolveRelay = (body, config, options = {}) => {
   let providerId;
   const typedKey = field(body, "apiKey", 4096);
   rememberSecret(typedKey);
-  const originChanged = stored ? stored.kind === "custom" || kind === "custom" ? changesEndpointOrigin(stored.baseUrl, baseUrl) : changesRelayOrigin(stored.baseUrl, baseUrl) : false;
+  let originChanged = false;
+  if (stored) {
+    try {
+      originChanged = stored.kind === "custom" || kind === "custom" ? changesEndpointOrigin(stored.baseUrl, baseUrl) : changesRelayOrigin(stored.baseUrl, baseUrl);
+    } catch {
+      originChanged = true;
+    }
+  }
   if (rawProviderId) {
     if (originChanged) throw new RequestError(400, "\u66F4\u6362\u63A5\u53E3\u5730\u5740\u65F6\uFF0C\u8BF7\u91CD\u65B0\u586B\u5199 API Key");
     assertProviderOrigin(rawProviderId, baseUrl);
@@ -1264,8 +1374,13 @@ var resolveRelay = (body, config, options = {}) => {
   };
 };
 var handle = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${token}`) throw new RequestError(401, "unauthorized");
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (!tokenMatches(req.headers.authorization)) throw new RequestError(401, "unauthorized");
+  let url;
+  try {
+    url = new URL(req.url ?? "/", "http://127.0.0.1");
+  } catch {
+    throw new RequestError(400, "\u8BF7\u6C42\u5730\u5740\u683C\u5F0F\u4E0D\u6B63\u786E");
+  }
   if (url.pathname === "/health" && req.method === "GET") {
     json(res, 200, { ok: true });
   } else if (url.pathname === "/balances" && req.method === "GET") {
@@ -1276,7 +1391,7 @@ var handle = async (req, res) => {
       Promise.resolve(readOpencodeProviderConfigs(resolveOpencodeConfigDir(HOME)))
     ]);
     for (const credential of Object.values(storeCredentials)) rememberSecret(credential.key);
-    for (const config of configs.values()) if (config.inlineApiKey) rememberSecret(config.inlineApiKey);
+    for (const config of configs.values()) if (config.inlineApiKey) rememberSecret(config.inlineApiKey, { fromInlineConfig: true });
     json(res, 200, {
       providers: listOpencodeProviderCandidates(configs, Object.keys(storeCredentials))
     });

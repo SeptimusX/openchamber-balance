@@ -8,7 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BalancesResult, CustomRequest, Provider, Relay, UsageWindow } from '../shared/types.ts';
 import { changesEndpointOrigin, changesRelayOrigin, normalizeEndpointUrl, normalizeRelayUrl } from '../shared/relay-url.ts';
@@ -41,8 +41,22 @@ const OPENCODE_DB_FILE = path.join(
 const CONFIG_DIR = path.join(HOME, '.config', 'openchamber', 'balance');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 const REQUEST_TIMEOUT_MS = 8_000;
+const PLACEHOLDER_INLINE_SECRETS = new Set([
+  'ollama', 'none', 'empty', 'dummy', 'null', 'true', 'false', 'test', 'local', 'placeholder',
+]);
 const responseSecrets = new AsyncLocalStorage<Set<string>>();
-const rememberSecret = (secret: string): void => { if (secret) responseSecrets.getStore()?.add(secret); };
+const rememberSecret = (secret: string, options: { fromInlineConfig?: boolean } = {}): void => {
+  if (!secret || secret.length < 4) return;
+  if (options.fromInlineConfig && PLACEHOLDER_INLINE_SECRETS.has(secret.trim().toLowerCase())) return;
+  responseSecrets.getStore()?.add(secret);
+};
+const tokenMatches = (header: string | undefined): boolean => {
+  const expected = `Bearer ${token}`;
+  if (typeof header !== 'string') return false;
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 const safeResponse = <T>(value: T): T => sanitizeSecrets(value, responseSecrets.getStore() ?? []);
 let configRevision = 0;
 
@@ -141,13 +155,14 @@ const readStoreCredentials = async (): Promise<Record<string, Credential>> => {
  */
 const readCredentials = async (): Promise<Record<string, Credential>> => {
   const result = await readStoreCredentials();
+  for (const credential of Object.values(result)) rememberSecret(credential.key);
   const configs = readOpencodeProviderConfigs(resolveOpencodeConfigDir(HOME));
   for (const [id, cfg] of configs.entries()) {
     if (!(id in result) && cfg.inlineApiKey) {
       result[id] = { key: cfg.inlineApiKey, kind: 'api' };
+      rememberSecret(cfg.inlineApiKey, { fromInlineConfig: true });
     }
   }
-  for (const credential of Object.values(result)) rememberSecret(credential.key);
   return result;
 };
 
@@ -596,7 +611,7 @@ const buildProviders = async (
 ): Promise<Provider[]> => {
   const relays = readConfig().relays.filter((relay) => relay.enabled !== false);
 
-  const jobs: Array<{ id: string; name: string; run: () => Promise<Contribution> }> = [
+  const jobs: Array<{ id: string; name: string; kind?: Relay['kind']; run: () => Promise<Contribution> }> = [
     ...BUILTIN_PROVIDERS.map((provider) => ({
       id: provider.id,
       name: provider.name,
@@ -605,6 +620,7 @@ const buildProviders = async (
     ...relays.map((relay) => ({
       id: `relay:${relay.id}`,
       name: relay.name,
+      kind: relay.kind ?? 'auto',
       run: () => fetchConnection(relay, credentials, { quotaMode: options.quotaMode }),
     })),
   ];
@@ -617,6 +633,7 @@ const buildProviders = async (
         return safeResponse({
           id: job.id,
           name: job.name,
+          ...(job.kind ? { kind: job.kind } : {}),
           ok: true,
           plan: contribution.plan ?? null,
           balance: contribution.balance ?? null,
@@ -626,7 +643,8 @@ const buildProviders = async (
           stale: false,
         });
       } catch (error) {
-        return safeResponse(failedProvider(job.id, job.name, describeError(error), previous.find((provider) => provider.id === job.id)));
+        const failed = failedProvider(job.id, job.name, describeError(error), previous.find((provider) => provider.id === job.id));
+        return safeResponse(job.kind ? { ...failed, kind: job.kind } : failed);
       }
     }),
   );
@@ -718,7 +736,8 @@ const buildQuotaData = async (raw: Record<string, unknown>): Promise<QuotaUsageD
 function describeError(error: unknown): string {
   if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) return '查询超时，请稍后刷新';
   if (error instanceof TypeError) return '无法连接服务，请检查网络或服务地址';
-  return error instanceof Error ? error.message : '查询失败，请稍后重试';
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return '查询失败，请稍后重试';
 }
 
 // ---------------------------------------------------------------------------
@@ -726,7 +745,7 @@ function describeError(error: unknown): string {
 // ---------------------------------------------------------------------------
 
 const json = (res: http.ServerResponse, status: number, body: unknown): void => {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(safeResponse(body)));
 };
 
@@ -848,11 +867,16 @@ const resolveRelay = (
   let providerId: string | undefined;
   const typedKey = field(body, 'apiKey', 4096);
   rememberSecret(typedKey);
-  const originChanged = stored
-    ? (stored.kind === 'custom' || kind === 'custom'
-      ? changesEndpointOrigin(stored.baseUrl, baseUrl)
-      : changesRelayOrigin(stored.baseUrl, baseUrl))
-    : false;
+  let originChanged = false;
+  if (stored) {
+    try {
+      originChanged = stored.kind === 'custom' || kind === 'custom'
+        ? changesEndpointOrigin(stored.baseUrl, baseUrl)
+        : changesRelayOrigin(stored.baseUrl, baseUrl);
+    } catch {
+      originChanged = true;
+    }
+  }
   if (rawProviderId) {
     if (originChanged) throw new RequestError(400, '更换接口地址时，请重新填写 API Key');
     assertProviderOrigin(rawProviderId, baseUrl);
@@ -884,8 +908,13 @@ const resolveRelay = (
 };
 
 const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-  if (req.headers.authorization !== `Bearer ${token}`) throw new RequestError(401, 'unauthorized');
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  if (!tokenMatches(req.headers.authorization)) throw new RequestError(401, 'unauthorized');
+  let url: URL;
+  try {
+    url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  } catch {
+    throw new RequestError(400, '请求地址格式不正确');
+  }
   if (url.pathname === '/health' && req.method === 'GET') {
     json(res, 200, { ok: true });
   } else if (url.pathname === '/balances' && req.method === 'GET') {
@@ -896,7 +925,7 @@ const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Prom
       Promise.resolve(readOpencodeProviderConfigs(resolveOpencodeConfigDir(HOME))),
     ]);
     for (const credential of Object.values(storeCredentials)) rememberSecret(credential.key);
-    for (const config of configs.values()) if (config.inlineApiKey) rememberSecret(config.inlineApiKey);
+    for (const config of configs.values()) if (config.inlineApiKey) rememberSecret(config.inlineApiKey, { fromInlineConfig: true });
     json(res, 200, {
       providers: listOpencodeProviderCandidates(configs, Object.keys(storeCredentials)),
     });

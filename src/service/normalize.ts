@@ -15,11 +15,12 @@ export const toTimestamp = (value: unknown): number | null => {
   const numeric = asNumber(value);
   if (numeric !== null) {
     if (numeric <= 0) return null;
-    return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
+    const ms = numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
+    return Math.round(ms);
   }
   if (typeof value === 'string') {
     const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
+    return Number.isNaN(parsed) ? null : Math.round(parsed);
   }
   return null;
 };

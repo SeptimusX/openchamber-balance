@@ -119,7 +119,7 @@ test("the manifest declares the quota role for the 2.7 host", () => {
       };
     };
   };
-  assert.equal(manifest.version, "0.5.0");
+  assert.equal(manifest.version, "0.5.1");
   assert.equal(manifest.openchamber.engines.openchamber, ">=2.7.0");
   assert.deepEqual(manifest.openchamber.contributes.service.provides, ["quota"]);
   assert.deepEqual(manifest.openchamber.contributes.quota?.providers, [
@@ -159,4 +159,23 @@ test('quota window cap reserves a visible truncation notice and remains SDK-vali
   assert.equal(quotaProviderSchemasV1.usage.safeParse(data).success, true);
   const exact = buildQuotaUsage({ configured: true, providers: Array.from({ length: 32 }, (_, i) => provider({ name: `Provider ${i}` })) });
   assert.equal(exact.error, undefined);
+});
+
+test('fractional resetAt timestamps round to valid integer milliseconds for SDK 2.10 quota schema', () => {
+  const data = buildQuotaUsage({
+    configured: true,
+    providers: [provider({
+      windows: [{
+        key: 'cycle',
+        label: 'Cycle',
+        usedPercent: 25,
+        remainingPercent: 75,
+        resetAt: 1_800_000_000_123.45,
+        resetAtText: null,
+        detail: null,
+      }],
+    })],
+  });
+  assert.equal(data.usage!.windows['Provider · Cycle'].resetAt, 1_800_000_000_123);
+  assert.equal(quotaProviderSchemasV1.usage.safeParse(data).success, true);
 });

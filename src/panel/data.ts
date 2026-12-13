@@ -33,6 +33,7 @@ export const parseProvider = (value: unknown): Provider | null => {
   return {
     id: record.id,
     name: record.name,
+    ...(record.kind === 'custom' || record.kind === 'auto' ? { kind: record.kind } : {}),
     ok: record.ok !== false,
     plan: typeof record.plan === 'string' ? record.plan : null,
     balance: balanceRecord && typeof balanceRecord.label === 'string'

@@ -83,11 +83,13 @@ let notice: { text: string; tone: 'success' | 'error' } | null = null;
 let navigationMessage: string | null = null;
 let statusControlsSupported = false;
 let statusControlSignature = '';
+let statusControlsEpoch = 0;
+let handlingReady = false;
 let lastRailBadge: number | null | undefined;
 
-const refreshBalances = (): void => { notice = null; void loadBalances(true); };
+const refreshBalances = (): void => { notice = null; navigationMessage = null; void loadBalances(true); };
 const openBalanceManager = (): void => {
-  void openManager(host, { id: 'balance', name: t('余额') }).catch((error) => { navigationMessage = error.message; render(); });
+  void openManager(host, { id: 'balance', name: t('余额'), locale }).catch((error) => { navigationMessage = error.message; render(); });
 };
 if (IS_SECTION) {
   host.onStatusControl((event) => {
@@ -95,7 +97,7 @@ if (IS_SECTION) {
     else if (event.id === 'manage') openBalanceManager();
   });
   host.onDirectory(() => {
-    if (!initialized) return;
+    if (!initialized || handlingReady) return;
     statusControlSignature = '';
     syncStatusControls();
   });
@@ -303,13 +305,13 @@ const authHeaderField = mountTextField(authHeaderRoot, {
   placeholder: 'Authorization',
   value: 'Authorization',
   helper: t('例如 Authorization 或 x-api-key；留空表示不添加认证。'),
-  onChange: (value) => { formAuthHeader = value; clearTest(); },
+  onChange: (value) => { formAuthHeader = value; authHeaderField.update({ value }); clearTest(); },
 });
 const authSchemeField = mountSelect(authSchemeRoot, {
   label: t('认证方式'),
   value: 'bearer',
   options: [{ id: 'bearer', label: 'Bearer Token' }, { id: 'raw', label: t('原始值') }],
-  onChange: (value) => { formAuthScheme = value === 'raw' ? 'raw' : 'bearer'; clearTest(); },
+  onChange: (value) => { formAuthScheme = value === 'raw' ? 'raw' : 'bearer'; authSchemeField.update({ value: formAuthScheme }); clearTest(); },
 });
 const headersField = mountTextField(headersRoot, {
   label: t('额外请求头'),
@@ -319,7 +321,7 @@ const headersField = mountTextField(headersRoot, {
   multiline: true,
   rows: 2,
   helper: t('每行一个 Name: value，不要在这里填写 API Key。'),
-  onChange: (value) => { formHeaders = value; clearTest(); },
+  onChange: (value) => { formHeaders = value; headersField.update({ value }); clearTest(); },
 });
 const bodyField = mountTextField(bodyRoot, {
   label: t('请求体'),
@@ -329,7 +331,7 @@ const bodyField = mountTextField(bodyRoot, {
   multiline: true,
   rows: 2,
   helper: t('仅 POST 使用；不要在这里填写 API Key。'),
-  onChange: (value) => { formBody = value; clearTest(); },
+  onChange: (value) => { formBody = value; bodyField.update({ value }); clearTest(); },
 });
 customGrid.append(methodRoot, authHeaderRoot, authSchemeRoot, headersRoot, bodyRoot);
 
@@ -346,13 +348,13 @@ const limitPathRoot = el('div', 'bx-field');
 const usedPercentPathRoot = el('div', 'bx-field');
 const resetAtPathRoot = el('div', 'bx-field');
 const windowLabelRoot = el('div', 'bx-field');
-const balancePathField = mountTextField(balancePathRoot, { label: t('余额字段'), placeholder: 'data.balance', value: '', onChange: (value) => { formMapping = { ...formMapping, balancePath: value }; clearTest(); } });
-const unitField = mountTextField(unitRoot, { label: t('单位'), placeholder: 'USD / CNY / 积分', value: 'USD', onChange: (value) => { formMapping = { ...formMapping, unit: value }; clearTest(); } });
-const usedPathField = mountTextField(usedPathRoot, { label: t('已用字段'), placeholder: 'data.used', value: '', onChange: (value) => { formMapping = { ...formMapping, usedPath: value }; clearTest(); } });
-const limitPathField = mountTextField(limitPathRoot, { label: t('总额字段'), placeholder: 'data.limit', value: '', onChange: (value) => { formMapping = { ...formMapping, limitPath: value }; clearTest(); } });
-const usedPercentPathField = mountTextField(usedPercentPathRoot, { label: t('已用百分比字段'), placeholder: 'data.used_percent', value: '', helper: t('百分比字段优先于已用/总额字段。'), onChange: (value) => { formMapping = { ...formMapping, usedPercentPath: value }; clearTest(); } });
-const resetAtPathField = mountTextField(resetAtPathRoot, { label: t('重置时间字段'), placeholder: 'data.reset_at', value: '', onChange: (value) => { formMapping = { ...formMapping, resetAtPath: value }; clearTest(); } });
-const windowLabelField = mountTextField(windowLabelRoot, { label: t('额度窗口名称'), placeholder: t('额度'), value: t('额度'), onChange: (value) => { formMapping = { ...formMapping, windowLabel: value }; clearTest(); } });
+const balancePathField = mountTextField(balancePathRoot, { label: t('余额字段'), placeholder: 'data.balance', value: '', onChange: (value) => { formMapping = { ...formMapping, balancePath: value }; balancePathField.update({ value }); clearTest(); } });
+const unitField = mountTextField(unitRoot, { label: t('单位'), placeholder: 'USD / CNY / 积分', value: 'USD', onChange: (value) => { formMapping = { ...formMapping, unit: value }; unitField.update({ value }); clearTest(); } });
+const usedPathField = mountTextField(usedPathRoot, { label: t('已用字段'), placeholder: 'data.used', value: '', onChange: (value) => { formMapping = { ...formMapping, usedPath: value }; usedPathField.update({ value }); clearTest(); } });
+const limitPathField = mountTextField(limitPathRoot, { label: t('总额字段'), placeholder: 'data.limit', value: '', onChange: (value) => { formMapping = { ...formMapping, limitPath: value }; limitPathField.update({ value }); clearTest(); } });
+const usedPercentPathField = mountTextField(usedPercentPathRoot, { label: t('已用百分比字段'), placeholder: 'data.used_percent', value: '', helper: t('百分比字段优先于已用/总额字段。'), onChange: (value) => { formMapping = { ...formMapping, usedPercentPath: value }; usedPercentPathField.update({ value }); clearTest(); } });
+const resetAtPathField = mountTextField(resetAtPathRoot, { label: t('重置时间字段'), placeholder: 'data.reset_at', value: '', onChange: (value) => { formMapping = { ...formMapping, resetAtPath: value }; resetAtPathField.update({ value }); clearTest(); } });
+const windowLabelField = mountTextField(windowLabelRoot, { label: t('额度窗口名称'), placeholder: t('额度'), value: t('额度'), onChange: (value) => { formMapping = { ...formMapping, windowLabel: value }; windowLabelField.update({ value }); clearTest(); } });
 mappingGrid.append(balancePathRoot, unitRoot, usedPathRoot, limitPathRoot, usedPercentPathRoot, resetAtPathRoot, windowLabelRoot);
 mapping.append(mappingGrid);
 
@@ -362,8 +364,8 @@ advanced.append(advancedSummary);
 const advancedGrid = el('div', 'bx-custom-grid');
 const planPathRoot = el('div', 'bx-field');
 const detailPathRoot = el('div', 'bx-field');
-const planPathField = mountTextField(planPathRoot, { label: t('套餐名称字段'), placeholder: 'data.plan', value: '', onChange: (value) => { formMapping = { ...formMapping, planPath: value }; clearTest(); } });
-const detailPathField = mountTextField(detailPathRoot, { label: t('说明字段'), placeholder: 'data.note', value: '', onChange: (value) => { formMapping = { ...formMapping, detailPath: value }; clearTest(); } });
+const planPathField = mountTextField(planPathRoot, { label: t('套餐名称字段'), placeholder: 'data.plan', value: '', onChange: (value) => { formMapping = { ...formMapping, planPath: value }; planPathField.update({ value }); clearTest(); } });
+const detailPathField = mountTextField(detailPathRoot, { label: t('说明字段'), placeholder: 'data.note', value: '', onChange: (value) => { formMapping = { ...formMapping, detailPath: value }; detailPathField.update({ value }); clearTest(); } });
 advancedGrid.append(planPathRoot, detailPathRoot);
 advanced.append(advancedGrid);
 
@@ -401,15 +403,17 @@ root.append(app);
 
 const inputs = [nameRoot, urlRoot, keyRoot].map((fieldNode, index) => {
   const input = fieldNode.querySelector('input')!;
-  const note = fieldNode.querySelector('.oc-sdk-field-note')!;
+  const note = fieldNode.querySelector('.oc-sdk-field-note');
   input.id = ['relay-name', 'relay-url', 'relay-key'][index];
   input.name = input.id;
   input.setAttribute('aria-label', [t('名称'), t('服务地址'), 'API Key'][index]);
   input.autocomplete = index === 2 ? 'new-password' : 'off';
   input.spellcheck = false;
   input.maxLength = [60, 4096, 4096][index];
-  note.id = `${input.id}-hint`;
-  input.setAttribute('aria-describedby', note.id);
+  if (note) {
+    note.id = `${input.id}-hint`;
+    input.setAttribute('aria-describedby', note.id);
+  }
   return input;
 });
 inputs[1].inputMode = 'url';
@@ -592,9 +596,13 @@ const validate = (requireName: boolean, allowEmptyMapping = false): RelayDraft |
     const hadStandaloneKey = editor && editor !== 'new' && editor.hasKey && !editor.providerId;
     let needsKey = !hadStandaloneKey;
     if (baseUrl && editor && editor !== 'new' && hadStandaloneKey) {
-      needsKey = formKind === 'custom' || editor.kind === 'custom'
-        ? changesEndpointOrigin(editor.baseUrl, baseUrl)
-        : changesRelayOrigin(editor.baseUrl, baseUrl);
+      try {
+        needsKey = formKind === 'custom' || editor.kind === 'custom'
+          ? changesEndpointOrigin(editor.baseUrl, baseUrl)
+          : changesRelayOrigin(editor.baseUrl, baseUrl);
+      } catch {
+        needsKey = true;
+      }
     }
     if (needsKey && !formKey.trim()) {
       keyField.update({ error: editor === 'new' || !hadStandaloneKey ? t('请填写 API Key。') : t('更换接口时，请填写接口的 API Key。') });
@@ -661,6 +669,7 @@ const applyMappedPath = (target: keyof CustomMapping, targetLabel: string, pathV
   usedPercentPathField.update({ value: formMapping.usedPercentPath });
   resetAtPathField.update({ value: formMapping.resetAtPath });
   planPathField.update({ value: formMapping.planPath });
+  detailPathField.update({ value: formMapping.detailPath });
   customError.hidden = true;
   const feedback = testNote.querySelector<HTMLElement>('.bx-picker-feedback');
   if (feedback) feedback.textContent = t('已将 {path} 填入“{target}”。', { path: pathValue, target: targetLabel });
@@ -751,8 +760,9 @@ async function saveRelay(): Promise<void> {
     keyField.update({ value: '', password: true });
     activeView = 'overview';
     notice = { text: t('已保存“{name}”。', { name: data.name }), tone: 'success' };
+    operation = null;
     render();
-    await loadBalances(true);
+    void loadBalances(true);
   } catch (error) {
     testNote.replaceChildren(noteElement(describeError(error), 'error'));
   } finally {
@@ -783,8 +793,9 @@ async function quickConnectProvider(candidate: OpencodeProviderCandidate): Promi
     setRelays(result);
     activeView = 'overview';
     notice = { text: t('已保存“{name}”。', { name: candidate.name }), tone: 'success' };
+    operation = null;
     render();
-    await loadBalances(true);
+    void loadBalances(true);
   } catch (error) {
     relayError = error;
   } finally {
@@ -802,7 +813,9 @@ async function toggleRelayEnabled(relay: PublicRelay, enabled: boolean): Promise
     loadingRelays = false;
     setRelays(result);
     if (!enabled) providers = providers.filter((provider) => provider.id !== `relay:${relay.id}`);
-    await loadBalances(true);
+    operation = null;
+    render();
+    void loadBalances(true);
   } catch (error) {
     relayError = error;
   } finally {
@@ -821,7 +834,9 @@ async function deleteRelay(relay: PublicRelay): Promise<void> {
     setRelays(result);
     providers = providers.filter((provider) => provider.id !== `relay:${relay.id}`);
     pendingDelete = null;
-    await loadBalances(true);
+    operation = null;
+    render();
+    void loadBalances(true);
   } catch (error) {
     relayError = error;
   } finally {
@@ -869,14 +884,14 @@ const renderWindow = (window: UsageWindow): HTMLElement => {
   return node;
 };
 
-const providerIcon = (providerId: string, className = 'bx-status-provider-icon'): SVGSVGElement | null => {
+const providerIcon = (provider: Provider, className = 'bx-status-provider-icon'): SVGSVGElement | null => {
   let svg: string | null = null;
-  if (providerId === 'command-code') svg = COMMAND_CODE_ICON;
-  else if (providerId.startsWith('stepfun')) svg = STEPFUN_ICON;
-  else if (providerId.startsWith('relay:')) {
-    const relayId = providerId.slice('relay:'.length);
-    const matched = relays.find((item) => item.id === relayId);
-    svg = matched?.kind === 'custom' ? RELAY_CUSTOM_ICON : RELAY_AUTO_ICON;
+  if (provider.id === 'command-code') svg = COMMAND_CODE_ICON;
+  else if (provider.id.startsWith('stepfun')) svg = STEPFUN_ICON;
+  else if (provider.id.startsWith('relay:')) {
+    const relayId = provider.id.slice('relay:'.length);
+    const kind = provider.kind ?? relays.find((item) => item.id === relayId)?.kind;
+    svg = kind === 'custom' ? RELAY_CUSTOM_ICON : RELAY_AUTO_ICON;
   }
   if (!svg) return null;
   const template = document.createElement('template');
@@ -911,7 +926,7 @@ const renderStatusProvider = (provider: Provider): HTMLElement => {
   node.setAttribute('aria-label', provider.name);
   const head = el('div', 'bx-status-row bx-status-provider-head');
   const nameWrap = el('span', 'bx-status-name-wrap');
-  const icon = providerIcon(provider.id, 'bx-status-provider-icon');
+  const icon = providerIcon(provider, 'bx-status-provider-icon');
   if (icon) nameWrap.append(icon);
   nameWrap.append(el('span', 'bx-status-name', provider.name));
   head.append(nameWrap);
@@ -970,7 +985,7 @@ const renderProvider = (provider: Provider): HTMLElement => {
   const header = el('div', 'bx-provider-head');
   const identity = el('div', 'bx-identity');
   const nameRow = el('div', 'bx-name-row');
-  const icon = providerIcon(provider.id, 'bx-card-icon');
+  const icon = providerIcon(provider, 'bx-card-icon');
   if (icon) nameRow.append(icon);
   const name = el('h2', 'bx-name', provider.name);
   name.title = provider.name;
@@ -1153,7 +1168,12 @@ function renderRelays(): void {
 }
 
 const syncStatusControls = (): void => {
-  if (!IS_SECTION || !statusControlsSupported) return;
+  if (!IS_SECTION) return;
+  if (!statusControlsSupported) {
+    statusControlSignature = '';
+    if (!top.isConnected) app.prepend(top);
+    return;
+  }
   const controls: GuestStatusControl[] = [
     { kind: 'button', id: 'refresh', label: t('刷新'), disabled: loading || !initialized },
     { kind: 'button', id: 'manage', label: t('管理'), disabled: !initialized },
@@ -1161,7 +1181,12 @@ const syncStatusControls = (): void => {
   const signature = JSON.stringify(controls);
   if (signature === statusControlSignature) return;
   statusControlSignature = signature;
-  void host.setStatusControls(controls).catch(() => {
+  const epoch = ++statusControlsEpoch;
+  void host.setStatusControls(controls).then(() => {
+    if (epoch !== statusControlsEpoch || !statusControlsSupported) return;
+    if (top.isConnected) top.remove();
+  }).catch(() => {
+    if (epoch !== statusControlsEpoch) return;
     statusControlsSupported = false;
     statusControlSignature = '';
     if (!top.isConnected) app.prepend(top);
@@ -1305,7 +1330,6 @@ const localize = (): void => {
   add.update({ label: t('添加接口') });
   manage?.update({ label: t('管理') });
   cancel.update({ label: t('取消') });
-  clearTest();
   editorIntro.textContent = t('填写连接信息，可先测试再保存。');
   nameField.update({ label: t('名称'), placeholder: t('例如：日常使用') });
   kindField.update({
@@ -1369,23 +1393,28 @@ if (!IS_SECTION) {
 }
 
 host.onReady((context) => {
-  applyHostReady(context, document.documentElement);
-  const changed = i18n.setLocale(context.locale);
-  locale = i18n.locale;
-  applyDocumentLanguage(i18n);
-  document.title = t('余额');
-  statusControlsSupported = IS_SECTION && context.features?.statusControls === true;
-  if (IS_SECTION && !statusControlsSupported && !top.isConnected) app.prepend(top);
-  if (initialized) {
-    statusControlSignature = '';
-    if (changed) { notice = null; localize(); }
-    else render();
-    return;
+  handlingReady = true;
+  try {
+    applyHostReady(context, document.documentElement);
+    const changed = i18n.setLocale(context.locale);
+    locale = i18n.locale;
+    applyDocumentLanguage(i18n);
+    document.title = t('余额');
+    statusControlsSupported = IS_SECTION && context.surface === 'status' && context.features?.statusControls === true;
+    if (IS_SECTION && !statusControlsSupported && !top.isConnected) app.prepend(top);
+    if (initialized) {
+      statusControlSignature = '';
+      if (changed) { notice = null; navigationMessage = null; localize(); }
+      else render();
+      return;
+    }
+    initialized = true;
+    if (changed) localize();
+    void loadBalances();
+    if (!IS_SECTION) void loadRelays();
+  } finally {
+    handlingReady = false;
   }
-  initialized = true;
-  if (changed) localize();
-  void loadBalances();
-  if (!IS_SECTION) void loadRelays();
 });
 
 document.title = t('余额');

@@ -40,7 +40,6 @@ const service = {
   format: 'esm',
   platform: 'node',
   target: 'node22',
-  packages: 'external',
   outfile: 'service/main.js',
   logLevel: 'info',
 };

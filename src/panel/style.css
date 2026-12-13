@@ -128,8 +128,8 @@ html[data-oc-surface="status"] .bx-status-label-wrap { display: flex; flex: 1; m
 html[data-oc-surface="status"] .bx-status-label { min-width: 0; color: var(--oc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-oc-surface="status"] .bx-status-reset { flex: none; color: var(--oc-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-oc-surface="status"] .bx-status-value { flex: none; color: var(--oc-muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-html[data-oc-surface="status"] .bx-status-value[data-tone="warning"] { color: var(--oc-warning); }
-html[data-oc-surface="status"] .bx-status-value[data-tone="error"] { color: var(--oc-error); }
+html[data-oc-surface="status"] .bx-status-value[data-tone="warning"] { color: var(--oc-warning-text, var(--oc-warning)); }
+html[data-oc-surface="status"] .bx-status-value[data-tone="error"] { color: var(--oc-error-text, var(--oc-error)); }
 html[data-oc-surface="status"] .bx-status-value[data-muted="true"] { color: var(--oc-muted); }
 html[data-oc-surface="status"] .bx-status-status { flex: none; max-width: calc(100% - 2rem); min-width: 0; color: var(--oc-muted); font-size: 13px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-oc-surface="status"] .bx-status-error { color: var(--oc-muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

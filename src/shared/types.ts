@@ -12,6 +12,7 @@ export type Balance = { value: number | null; label: string; unit: string };
 export type Provider = {
   id: string;
   name: string;
+  kind?: RelayKind;
   ok: boolean;
   plan: string | null;
   balance: Balance | null;

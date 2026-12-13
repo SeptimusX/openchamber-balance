@@ -54,7 +54,7 @@ export const readQuotaRequest = (body: unknown): QuotaRequest | null => {
 /** Read one host-provided credential, ignoring provider-specific metadata. */
 export const quotaCredential = (value: unknown): QuotaCredential | null => {
   if (!isRecord(value)) return null;
-  if (value.type === 'api' && typeof value.key === 'string' && value.key) {
+  if ((value.type === 'api' || value.type === 'key') && typeof value.key === 'string' && value.key) {
     return { key: value.key, kind: 'api' };
   }
   if (value.type === 'oauth' && typeof value.access === 'string' && value.access) {
@@ -99,7 +99,9 @@ export const buildQuotaUsage = (input: {
       for (const window of provider.windows) {
         add(provider.name, label(window.label), {
           usedPercent: window.usedPercent,
-          ...(window.resetAt === null ? {} : { resetAt: window.resetAt }),
+          ...(window.resetAt === null || !Number.isFinite(window.resetAt) || window.resetAt < 0
+            ? {}
+            : { resetAt: Math.round(window.resetAt) }),
           ...(historical || window.detail ? { valueLabel: truncate(historical + (window.detail ?? '')) } : {}),
         });
       }

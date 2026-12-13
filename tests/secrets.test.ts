@@ -22,3 +22,13 @@ test('redaction covers URL encoded, form encoded and mixed percent encoded keys'
     assert.equal(sanitizeSecrets(`https://fixture.example/?key=${value}&limit=1`, [secret]), 'https://fixture.example/?key={key}&limit=1');
   }
 });
+
+test('short placeholder secrets do not corrupt protocol keys or numeric balances, and long JWTs redact efficiently', () => {
+  const payload = { id: 'relay:1', ok: true, balance: { value: 1, label: '$1.00', unit: 'USD' }, usedPercent: 0 };
+  const safe = sanitizeSecrets(payload, ['0', '1', 'id', 'ok', 'balance']);
+  assert.deepEqual(safe, payload);
+
+  const longJwt = `eyJ${'aB1-'.repeat(400)}end`;
+  const redacted = sanitizeSecrets({ error: `upstream rejected ${longJwt} (${encodeURIComponent(longJwt)})` }, [longJwt]);
+  assert.equal(redacted.error, 'upstream rejected {key} ({key})');
+});
