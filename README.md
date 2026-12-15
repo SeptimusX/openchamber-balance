@@ -251,6 +251,16 @@ npm test
 
 构建以退出码为准：失败时旧产物可能仍存在。完整的修改、验证、版本与重载步骤见本页“开发”与“安装与重载”。
 
+## 标题栏余额指示（本地宿主补丁）
+
+除了插件面板、工作状态分区和宿主「余额」卡，本仓库的 [`host-patch/`](host-patch/README.md) 还包含一个宿主侧补丁，用于在 OpenChamber 标题栏右侧、上下文用量按钮旁显示紧凑的「**名称：余额/额度**」指示：
+
+- **Deepseek：**`¥30.91`
+- **Kimi：**`5h 0% · 月 76%`
+- **Apikey.fan：**`$44.20`
+
+悬停查看完整明细，点击立即刷新，每 3 分钟自动刷新。OpenChamber 扩展 API 目前没有标题栏插槽，因此需要在安装插件后运行 `node host-patch/apply.mjs` 应用到本机 OpenChamber 界面资源；OpenChamber 升级后需要重新运行一次。详细说明见 [`host-patch/README.md`](host-patch/README.md)。
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
