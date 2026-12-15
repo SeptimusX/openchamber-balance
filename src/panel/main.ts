@@ -27,7 +27,7 @@ import { changesEndpointOrigin, changesRelayOrigin, normalizeEndpointUrl, normal
 import { asNumber, parseOpencodeProvider, parseProvider, parseRelay } from './data.ts';
 import { formatBalance, formatReset, formatStatusReset, formatTime } from './format.ts';
 import css from './style.css';
-import { COMMAND_CODE_ICON, RELAY_AUTO_ICON, RELAY_CUSTOM_ICON, STEPFUN_ICON } from './provider-icons.ts';
+import { COMMAND_CODE_ICON, DEEPSEEK_ICON, KIMI_ICON, RELAY_AUTO_ICON, RELAY_CUSTOM_ICON, STEPFUN_ICON } from './provider-icons.ts';
 import native from '../../ui/native.css';
 import { openManager } from '../../ui/navigation.ts';
 import { installScrollbarActivity } from '../../ui/scrollbar.ts';
@@ -888,6 +888,8 @@ const providerIcon = (provider: Provider, className = 'bx-status-provider-icon')
   let svg: string | null = null;
   if (provider.id === 'command-code') svg = COMMAND_CODE_ICON;
   else if (provider.id.startsWith('stepfun')) svg = STEPFUN_ICON;
+  else if (provider.id === 'deepseek') svg = DEEPSEEK_ICON;
+  else if (provider.id.startsWith('kimi')) svg = KIMI_ICON;
   else if (provider.id.startsWith('relay:')) {
     const relayId = provider.id.slice('relay:'.length);
     const kind = provider.kind ?? relays.find((item) => item.id === relayId)?.kind;

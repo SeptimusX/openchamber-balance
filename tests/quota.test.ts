@@ -119,7 +119,7 @@ test("the manifest declares the quota role for the 2.7 host", () => {
       };
     };
   };
-  assert.equal(manifest.version, "0.5.1");
+  assert.equal(manifest.version, "0.5.2");
   assert.equal(manifest.openchamber.engines.openchamber, ">=2.7.0");
   assert.deepEqual(manifest.openchamber.contributes.service.provides, ["quota"]);
   assert.deepEqual(manifest.openchamber.contributes.quota?.providers, [
@@ -127,6 +127,11 @@ test("the manifest declares the quota role for the 2.7 host", () => {
     "commandcode",
     "stepfun-step-plan",
     "stepfun",
+    "deepseek",
+    "kimi-code-plan-cn",
+    "kimi-for-coding",
+    "kimi",
+    "kimi-code-plan-global",
   ]);
 });
 

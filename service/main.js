@@ -767,13 +767,14 @@ var readCredentials = async () => {
   }
   return result;
 };
-var firstCredential = (credentials, ids) => {
+var firstCredentialEntry = (credentials, ids) => {
   for (const id of ids) {
     const found = credentials[id];
-    if (found?.key) return found;
+    if (found?.key) return { id, credential: found };
   }
   return null;
 };
+var firstCredential = (credentials, ids) => firstCredentialEntry(credentials, ids)?.credential ?? null;
 var storedText = (value, max, fallback = "") => {
   if (value === void 0) return fallback;
   if (typeof value !== "string" || value.length > max) throw new Error();
@@ -955,6 +956,119 @@ var fetchStepfun = async (credential) => {
     detail: parts.length > 0 ? parts.join(" \xB7 ") : null
   };
 };
+var fetchDeepSeek = async (credential) => {
+  if (!credential) return { configured: false };
+  const answer = await fetchJson("https://api.deepseek.com/user/balance", {
+    Accept: "application/json",
+    Authorization: `Bearer ${credential.key}`
+  });
+  if (!answer.ok) throw new Error(`DeepSeek \u4F59\u989D\u63A5\u53E3\u8FD4\u56DE HTTP ${answer.status}`);
+  const body = answer.body;
+  const rawInfos = Array.isArray(body?.balance_infos) ? body.balance_infos : [];
+  const entries = rawInfos.map((raw) => {
+    const info = raw && typeof raw === "object" ? raw : {};
+    const currency = typeof info.currency === "string" && info.currency.trim() ? info.currency.trim().toUpperCase() : "CNY";
+    return {
+      currency,
+      total: asNumber(info.total_balance),
+      granted: asNumber(info.granted_balance),
+      toppedUp: asNumber(info.topped_up_balance)
+    };
+  }).filter((entry) => entry.total !== null);
+  if (entries.length === 0) throw new Error("DeepSeek \u4F59\u989D\u63A5\u53E3\u6CA1\u6709\u8FD4\u56DE\u53EF\u5C55\u793A\u7684\u4F59\u989D");
+  const primary = entries.find((entry) => entry.currency === "CNY") ?? entries[0];
+  const detailParts = [];
+  if (entries.length === 1) {
+    if (primary.toppedUp !== null) detailParts.push(`\u5145\u503C\u4F59\u989D ${moneyLabel(primary.toppedUp, primary.currency)}`);
+    if (primary.granted !== null) detailParts.push(`\u8D60\u9001\u4F59\u989D ${moneyLabel(primary.granted, primary.currency)}`);
+  } else {
+    detailParts.push(`\u5404\u5E01\u79CD\u4F59\u989D\uFF1A${entries.map((entry) => `${entry.currency} ${entry.total.toFixed(2)}`).join(" \xB7 ")}`);
+  }
+  if (body?.is_available === false) detailParts.push("\u8D26\u6237\u5F53\u524D\u4E0D\u53EF\u7528");
+  return {
+    plan: "\u6309\u91CF\u4ED8\u8D39",
+    balance: makeBalance(primary.total, primary.currency),
+    detail: detailParts.length > 0 ? detailParts.join(" \xB7 ") : null
+  };
+};
+var KIMI_CN_USAGES_URL = "https://api.kimi.com/coding/v1/usages";
+var KIMI_GLOBAL_USAGES_URL = "https://api.kimi.ai/coding/v1/usages";
+var KIMI_RATIO_WINDOWS = [
+  { key: "kimi-5h", label: "5 \u5C0F\u65F6", field: "limit_5h" },
+  { key: "kimi-weekly", label: "\u6BCF\u5468", field: "limit_7d" },
+  { key: "kimi-monthly", label: "\u6BCF\u6708", field: "limit_month_total" }
+];
+var kimiLegacyWindowLabel = (durationRaw, timeUnitRaw) => {
+  const duration = asNumber(durationRaw);
+  const unit = typeof timeUnitRaw === "string" ? timeUnitRaw.toUpperCase() : "";
+  if (duration === null) return "\u989D\u5EA6";
+  let minutes = null;
+  if (unit.includes("MINUTE")) minutes = duration;
+  else if (unit.includes("HOUR")) minutes = duration * 60;
+  else if (unit.includes("DAY")) minutes = duration * 1440;
+  else if (unit.includes("SECOND")) minutes = duration / 60;
+  if (minutes === 300) return "5 \u5C0F\u65F6";
+  if (minutes === 7 * 1440) return "\u6BCF\u5468";
+  if (minutes !== null && minutes % 1440 === 0) return `${minutes / 1440} \u5929`;
+  if (minutes !== null && minutes % 60 === 0) return `${minutes / 60} \u5C0F\u65F6`;
+  return `${duration} ${unit}`.trim();
+};
+var parseKimiLegacyLimits = (body) => {
+  const limits = Array.isArray(body?.limits) ? body.limits : [];
+  const windows = [];
+  limits.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object") return;
+    const limit = raw;
+    const window = limit.window && typeof limit.window === "object" ? limit.window : {};
+    const detail = limit.detail && typeof limit.detail === "object" ? limit.detail : {};
+    const total = asNumber(detail.limit);
+    const remaining = asNumber(detail.remaining);
+    const used = asNumber(detail.used) ?? (total !== null && remaining !== null ? total - remaining : null);
+    if (total === null || used === null) return;
+    const label = kimiLegacyWindowLabel(window.duration, window.timeUnit);
+    const built = windowFromCounts(`kimi-limit-${index}`, label, used, total, detail.resetTime);
+    if (built) windows.push(built);
+  });
+  return windows;
+};
+var parseKimiWindows = (body) => {
+  const usages = body?.usages && typeof body.usages === "object" ? body.usages : null;
+  if (usages) {
+    const windows = [];
+    for (const item of KIMI_RATIO_WINDOWS) {
+      const raw = usages[item.field];
+      if (!raw || typeof raw !== "object") continue;
+      const entry = raw;
+      const ratio = asNumber(entry.used_ratio);
+      if (ratio === null) continue;
+      const percent = ratio >= 0 && ratio <= 1 ? ratio * 100 : ratio;
+      windows.push(makeWindow(item.key, item.label, percent, entry.reset_time));
+    }
+    if (windows.length > 0) return windows;
+  }
+  return parseKimiLegacyLimits(body);
+};
+var fetchKimi = async (credential, credentialId = null) => {
+  if (!credential) return { configured: false };
+  const endpoints = credentialId === "kimi-code-plan-global" ? [KIMI_GLOBAL_USAGES_URL, KIMI_CN_USAGES_URL] : [KIMI_CN_USAGES_URL, KIMI_GLOBAL_USAGES_URL];
+  const headers = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${credential.key}`
+  };
+  let answer = null;
+  for (const endpoint of endpoints) {
+    answer = await fetchJson(endpoint, headers);
+    if (answer.ok) break;
+    if (answer.status !== 401 && answer.status !== 403) break;
+  }
+  if (!answer) throw new Error("Kimi \u989D\u5EA6\u63A5\u53E3\u6CA1\u6709\u54CD\u5E94");
+  if (!answer.ok) throw new Error(`Kimi \u989D\u5EA6\u63A5\u53E3\u8FD4\u56DE HTTP ${answer.status}`);
+  const body = answer.body && typeof answer.body === "object" && !Array.isArray(answer.body) ? answer.body : null;
+  const windows = parseKimiWindows(body);
+  if (windows.length === 0) throw new Error("Kimi \u989D\u5EA6\u63A5\u53E3\u6CA1\u6709\u8FD4\u56DE\u53EF\u5C55\u793A\u7684\u989D\u5EA6\u7A97\u53E3");
+  return { windows };
+};
 var parseSub2Api = (body) => {
   const unit = typeof body.unit === "string" ? body.unit : "USD";
   const plan = typeof body.planName === "string" ? body.planName : null;
@@ -1108,7 +1222,14 @@ var fetchConnection = async (relay, credentials, options = {}) => {
 };
 var BUILTIN_PROVIDERS = [
   { id: "command-code", name: "Command Code", credentialIds: ["command-code", "commandcode"], fetch: fetchCommandCode },
-  { id: "stepfun", name: "StepFun", credentialIds: ["stepfun-step-plan", "stepfun"], fetch: fetchStepfun }
+  { id: "stepfun", name: "StepFun", credentialIds: ["stepfun-step-plan", "stepfun"], fetch: fetchStepfun },
+  { id: "deepseek", name: "DeepSeek", credentialIds: ["deepseek"], fetch: fetchDeepSeek },
+  {
+    id: "kimi-for-coding",
+    name: "Kimi for Coding",
+    credentialIds: ["kimi-code-plan-cn", "kimi-for-coding", "kimi", "kimi-code-plan-global"],
+    fetch: fetchKimi
+  }
 ];
 var buildProviders = async (previous, credentials, options = {}) => {
   const relays = readConfig().relays.filter((relay) => relay.enabled !== false);
@@ -1116,7 +1237,10 @@ var buildProviders = async (previous, credentials, options = {}) => {
     ...BUILTIN_PROVIDERS.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      run: () => provider.fetch(firstCredential(credentials, provider.credentialIds))
+      run: () => {
+        const entry = firstCredentialEntry(credentials, provider.credentialIds);
+        return provider.fetch(entry?.credential ?? null, entry?.id ?? null);
+      }
     })),
     ...relays.map((relay) => ({
       id: `relay:${relay.id}`,
@@ -1201,7 +1325,7 @@ var buildQuotaData = async (raw) => {
       return {
         ok: false,
         configured: true,
-        error: activeRelays.some((relay) => Boolean(relay.providerId)) ? "\u590D\u7528\u4F9B\u5E94\u5546\u5BC6\u94A5\u7684\u63A5\u53E3\u5DF2\u5728\u300C\u4F59\u989D\u300D\u4FA7\u680F\u4E0E\u5DE5\u4F5C\u72B6\u6001\u4E2D\u751F\u6548" : "\u5728\u300C\u4F59\u989D\u300D\u9762\u677F\u6DFB\u52A0\u63A5\u53E3\uFF0C\u6216\u5728 OpenChamber Providers \u767B\u5F55 Command Code/StepFun",
+        error: activeRelays.some((relay) => Boolean(relay.providerId)) ? "\u590D\u7528\u4F9B\u5E94\u5546\u5BC6\u94A5\u7684\u63A5\u53E3\u5DF2\u5728\u300C\u4F59\u989D\u300D\u4FA7\u680F\u4E0E\u5DE5\u4F5C\u72B6\u6001\u4E2D\u751F\u6548" : "\u5728\u300C\u4F59\u989D\u300D\u9762\u677F\u6DFB\u52A0\u63A5\u53E3\uFF0C\u6216\u5728 OpenChamber Providers \u767B\u5F55 Command Code/StepFun/DeepSeek/Kimi",
         usage: null
       };
     }

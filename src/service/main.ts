@@ -14,7 +14,7 @@ import type { BalancesResult, CustomRequest, Provider, Relay, UsageWindow } from
 import { changesEndpointOrigin, changesRelayOrigin, normalizeEndpointUrl, normalizeRelayUrl } from '../shared/relay-url.ts';
 import { createBalanceCache, failedProvider } from './cache.ts';
 import type { Contribution } from './contribution.ts';
-import { asNumber, makeBalance, makeWindow, shortPlanLabel, windowFromCounts } from './normalize.ts';
+import { asNumber, makeBalance, makeWindow, moneyLabel, shortPlanLabel, windowFromCounts } from './normalize.ts';
 import { hasAnyCustomMapping, parseCustomContribution, validateCustomRequest } from './custom.ts';
 import {
   VALID_PROVIDER_ID,
@@ -166,13 +166,20 @@ const readCredentials = async (): Promise<Record<string, Credential>> => {
   return result;
 };
 
-const firstCredential = (credentials: Record<string, Credential>, ids: string[]): Credential | null => {
+const firstCredentialEntry = (
+  credentials: Record<string, Credential>,
+  ids: string[],
+): { id: string; credential: Credential } | null => {
   for (const id of ids) {
     const found = credentials[id];
-    if (found?.key) return found;
+    if (found?.key) return { id, credential: found };
   }
   return null;
 };
+
+const firstCredential = (credentials: Record<string, Credential>, ids: string[]): Credential | null => (
+  firstCredentialEntry(credentials, ids)?.credential ?? null
+);
 
 // ---------------------------------------------------------------------------
 // Relay (OpenAI/NewAPI/Sub2API compatible) config
@@ -400,6 +407,133 @@ const fetchStepfun = async (credential: Credential | null): Promise<Contribution
   };
 };
 
+const fetchDeepSeek = async (credential: Credential | null): Promise<Contribution> => {
+  if (!credential) return { configured: false };
+  const answer = await fetchJson('https://api.deepseek.com/user/balance', {
+    Accept: 'application/json',
+    Authorization: `Bearer ${credential.key}`,
+  });
+  if (!answer.ok) throw new Error(`DeepSeek 余额接口返回 HTTP ${answer.status}`);
+  const body = answer.body as { is_available?: unknown; balance_infos?: unknown } | null;
+  const rawInfos = Array.isArray(body?.balance_infos) ? body.balance_infos : [];
+  const entries = rawInfos
+    .map((raw) => {
+      const info = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      const currency = typeof info.currency === 'string' && info.currency.trim()
+        ? info.currency.trim().toUpperCase()
+        : 'CNY';
+      return {
+        currency,
+        total: asNumber(info.total_balance),
+        granted: asNumber(info.granted_balance),
+        toppedUp: asNumber(info.topped_up_balance),
+      };
+    })
+    .filter((entry): entry is { currency: string; total: number; granted: number | null; toppedUp: number | null } => entry.total !== null);
+  if (entries.length === 0) throw new Error('DeepSeek 余额接口没有返回可展示的余额');
+  const primary = entries.find((entry) => entry.currency === 'CNY') ?? entries[0];
+  const detailParts: string[] = [];
+  if (entries.length === 1) {
+    if (primary.toppedUp !== null) detailParts.push(`充值余额 ${moneyLabel(primary.toppedUp, primary.currency)}`);
+    if (primary.granted !== null) detailParts.push(`赠送余额 ${moneyLabel(primary.granted, primary.currency)}`);
+  } else {
+    detailParts.push(`各币种余额：${entries.map((entry) => `${entry.currency} ${entry.total.toFixed(2)}`).join(' · ')}`);
+  }
+  if (body?.is_available === false) detailParts.push('账户当前不可用');
+  return {
+    plan: '按量付费',
+    balance: makeBalance(primary.total, primary.currency),
+    detail: detailParts.length > 0 ? detailParts.join(' · ') : null,
+  };
+};
+
+const KIMI_CN_USAGES_URL = 'https://api.kimi.com/coding/v1/usages';
+const KIMI_GLOBAL_USAGES_URL = 'https://api.kimi.ai/coding/v1/usages';
+const KIMI_RATIO_WINDOWS: Array<{ key: string; label: string; field: string }> = [
+  { key: 'kimi-5h', label: '5 小时', field: 'limit_5h' },
+  { key: 'kimi-weekly', label: '每周', field: 'limit_7d' },
+  { key: 'kimi-monthly', label: '每月', field: 'limit_month_total' },
+];
+
+const kimiLegacyWindowLabel = (durationRaw: unknown, timeUnitRaw: unknown): string => {
+  const duration = asNumber(durationRaw);
+  const unit = typeof timeUnitRaw === 'string' ? timeUnitRaw.toUpperCase() : '';
+  if (duration === null) return '额度';
+  let minutes: number | null = null;
+  if (unit.includes('MINUTE')) minutes = duration;
+  else if (unit.includes('HOUR')) minutes = duration * 60;
+  else if (unit.includes('DAY')) minutes = duration * 1440;
+  else if (unit.includes('SECOND')) minutes = duration / 60;
+  if (minutes === 300) return '5 小时';
+  if (minutes === 7 * 1440) return '每周';
+  if (minutes !== null && minutes % 1440 === 0) return `${minutes / 1440} 天`;
+  if (minutes !== null && minutes % 60 === 0) return `${minutes / 60} 小时`;
+  return `${duration} ${unit}`.trim();
+};
+
+const parseKimiLegacyLimits = (body: Record<string, unknown> | null): UsageWindow[] => {
+  const limits = Array.isArray(body?.limits) ? body.limits : [];
+  const windows: UsageWindow[] = [];
+  limits.forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object') return;
+    const limit = raw as { window?: unknown; detail?: unknown };
+    const window = limit.window && typeof limit.window === 'object' ? limit.window as Record<string, unknown> : {};
+    const detail = limit.detail && typeof limit.detail === 'object' ? limit.detail as Record<string, unknown> : {};
+    const total = asNumber(detail.limit);
+    const remaining = asNumber(detail.remaining);
+    const used = asNumber(detail.used) ?? (total !== null && remaining !== null ? total - remaining : null);
+    if (total === null || used === null) return;
+    const label = kimiLegacyWindowLabel(window.duration, window.timeUnit);
+    const built = windowFromCounts(`kimi-limit-${index}`, label, used, total, detail.resetTime);
+    if (built) windows.push(built);
+  });
+  return windows;
+};
+
+const parseKimiWindows = (body: Record<string, unknown> | null): UsageWindow[] => {
+  const usages = body?.usages && typeof body.usages === 'object' ? body.usages as Record<string, unknown> : null;
+  if (usages) {
+    const windows: UsageWindow[] = [];
+    for (const item of KIMI_RATIO_WINDOWS) {
+      const raw = usages[item.field];
+      if (!raw || typeof raw !== 'object') continue;
+      const entry = raw as { used_ratio?: unknown; reset_time?: unknown };
+      const ratio = asNumber(entry.used_ratio);
+      if (ratio === null) continue;
+      const percent = ratio >= 0 && ratio <= 1 ? ratio * 100 : ratio;
+      windows.push(makeWindow(item.key, item.label, percent, entry.reset_time));
+    }
+    if (windows.length > 0) return windows;
+  }
+  return parseKimiLegacyLimits(body);
+};
+
+const fetchKimi = async (credential: Credential | null, credentialId: string | null = null): Promise<Contribution> => {
+  if (!credential) return { configured: false };
+  const endpoints = credentialId === 'kimi-code-plan-global'
+    ? [KIMI_GLOBAL_USAGES_URL, KIMI_CN_USAGES_URL]
+    : [KIMI_CN_USAGES_URL, KIMI_GLOBAL_USAGES_URL];
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${credential.key}`,
+  };
+  let answer: JsonAnswer | null = null;
+  for (const endpoint of endpoints) {
+    answer = await fetchJson(endpoint, headers);
+    if (answer.ok) break;
+    if (answer.status !== 401 && answer.status !== 403) break;
+  }
+  if (!answer) throw new Error('Kimi 额度接口没有响应');
+  if (!answer.ok) throw new Error(`Kimi 额度接口返回 HTTP ${answer.status}`);
+  const body = answer.body && typeof answer.body === 'object' && !Array.isArray(answer.body)
+    ? answer.body as Record<string, unknown>
+    : null;
+  const windows = parseKimiWindows(body);
+  if (windows.length === 0) throw new Error('Kimi 额度接口没有返回可展示的额度窗口');
+  return { windows };
+};
+
 const parseSub2Api = (body: Record<string, unknown>): Contribution => {
   const unit = typeof body.unit === 'string' ? body.unit : 'USD';
   const plan = typeof body.planName === 'string' ? body.planName : null;
@@ -595,13 +729,20 @@ type BuiltinProvider = {
   id: string;
   name: string;
   credentialIds: string[];
-  fetch: (credential: Credential | null) => Promise<Contribution>;
+  fetch: (credential: Credential | null, credentialId?: string | null) => Promise<Contribution>;
 };
 
 /** Add a built-in provider here; no credentials means it is not shown. */
 const BUILTIN_PROVIDERS: BuiltinProvider[] = [
   { id: 'command-code', name: 'Command Code', credentialIds: ['command-code', 'commandcode'], fetch: fetchCommandCode },
   { id: 'stepfun', name: 'StepFun', credentialIds: ['stepfun-step-plan', 'stepfun'], fetch: fetchStepfun },
+  { id: 'deepseek', name: 'DeepSeek', credentialIds: ['deepseek'], fetch: fetchDeepSeek },
+  {
+    id: 'kimi-for-coding',
+    name: 'Kimi for Coding',
+    credentialIds: ['kimi-code-plan-cn', 'kimi-for-coding', 'kimi', 'kimi-code-plan-global'],
+    fetch: fetchKimi,
+  },
 ];
 
 const buildProviders = async (
@@ -615,7 +756,10 @@ const buildProviders = async (
     ...BUILTIN_PROVIDERS.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      run: () => provider.fetch(firstCredential(credentials, provider.credentialIds)),
+      run: () => {
+        const entry = firstCredentialEntry(credentials, provider.credentialIds);
+        return provider.fetch(entry?.credential ?? null, entry?.id ?? null);
+      },
     })),
     ...relays.map((relay) => ({
       id: `relay:${relay.id}`,
@@ -711,7 +855,7 @@ const buildQuotaData = async (raw: Record<string, unknown>): Promise<QuotaUsageD
         configured: true,
         error: activeRelays.some((relay) => Boolean(relay.providerId))
           ? '复用供应商密钥的接口已在「余额」侧栏与工作状态中生效'
-          : '在「余额」面板添加接口，或在 OpenChamber Providers 登录 Command Code/StepFun',
+          : '在「余额」面板添加接口，或在 OpenChamber Providers 登录 Command Code/StepFun/DeepSeek/Kimi',
         usage: null,
       };
     }

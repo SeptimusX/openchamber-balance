@@ -97,6 +97,8 @@ quota 规则核对来源（2026-11-27）：[`@openchamber/sdk@2.8.1`](https://ww
 | --- | --- | --- |
 | Command Code | `whoami`、`billing/credits`；补充查询 `billing/subscriptions` 与 `usage/summary` | 剩余积分、5 小时/每周额度；数据完整时展示推算的月度使用比例及套餐 |
 | StepFun（含 step-plan） | `GET https://api.stepfun.com/v1/accounts` | 总余额、现金和代金券余额 |
+| DeepSeek（本地定制） | `GET https://api.deepseek.com/user/balance` | 账户余额（按币种）、充值余额与赠送余额 |
+| Kimi for Coding（本地定制） | `GET https://api.kimi.com/coding/v1/usages`（`kimi-code-plan-global` 使用 `api.kimi.ai`） | 5 小时、每周、每月额度及重置时间 |
 | 自动识别中转站 | 依次识别 `/v1/usage`、dashboard billing、`/api/usage/token/` | 接口可提供的余额、订阅或用量信息 |
 | 自定义余额接口 | 用户填写的完整 URL、请求方式、认证头和 JSON 字段路径 | 余额、一个额度窗口、套餐和说明 |
 
