@@ -43,6 +43,7 @@ const messages: Messages = {
   '服务未返回中转站列表，请重试。': 'The service did not return the relay list. Try again.',
   '已用 {percent}%': 'Used {percent}%',
   '{label}已用额度': '{label} used quota',
+  '{label}额度': '{label} quota',
   '查询失败，请刷新重试。': 'The query failed. Refresh to retry.',
   '已连接，但接口暂未提供余额或额度。': 'Connected, but the API does not provide a balance or quota yet.',
   '{status} · 以上为 {time} 的成功结果。': '{status} · showing the successful result from {time}.',

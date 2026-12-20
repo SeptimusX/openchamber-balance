@@ -72,6 +72,17 @@
       .replace(/^每月$/, '月');
   }
 
+  function isKimiProvider(provider) {
+    return String((provider && provider.id) || '').indexOf('kimi') === 0;
+  }
+
+  function remainingPercentOf(w) {
+    var remaining = Number(w && w.remainingPercent);
+    if (Number.isFinite(remaining)) return remaining;
+    var used = Number(w && w.usedPercent);
+    return Number.isFinite(used) ? 100 - used : NaN;
+  }
+
   function formatPercent(value) {
     var n = Number(value);
     if (!Number.isFinite(n)) return '—';
@@ -86,8 +97,10 @@
 
   function providerText(provider) {
     if (Array.isArray(provider.windows) && provider.windows.length > 0) {
+      var showRemaining = isKimiProvider(provider);
       return provider.windows.map(function (w) {
-        return shortLabel(w.label) + ' ' + formatPercent(w.usedPercent);
+        var percent = showRemaining ? remainingPercentOf(w) : w.usedPercent;
+        return shortLabel(w.label) + ' ' + formatPercent(percent);
       }).join(' · ');
     }
     if (provider.balance && typeof provider.balance.label === 'string' && provider.balance.label) {
@@ -113,8 +126,10 @@
       lines.push((provider.balance.unit === '积分' ? '剩余积分' : '可用余额') + '：' + provider.balance.label);
     }
     var windows = Array.isArray(provider.windows) ? provider.windows : [];
+    var showRemaining = isKimiProvider(provider);
     windows.forEach(function (w) {
-      var line = String(w.label || '额度') + '：已用 ' + formatExactPercent(w.usedPercent);
+      var percent = showRemaining ? remainingPercentOf(w) : w.usedPercent;
+      var line = String(w.label || '额度') + (showRemaining ? '：' : '：已用 ') + formatExactPercent(percent);
       if (w.resetAtText) line += '（' + w.resetAtText + ' 重置）';
       lines.push(line);
     });

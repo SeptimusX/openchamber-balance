@@ -854,21 +854,26 @@ const setRelays = (payload: Record<string, unknown>): void => {
 const unitLabel = (unit: string): string => unit === '积分' ? t('积分') : unit;
 const windowLabel = (window: UsageWindow): string => serverText(window.label) ?? window.label;
 const providerError = (provider: Provider): string => serverText(provider.error) ?? t('查询失败，请刷新重试。');
+const isKimiProvider = (provider: Provider): boolean => provider.id.startsWith('kimi');
 
-const renderWindow = (window: UsageWindow): HTMLElement => {
+const renderWindow = (window: UsageWindow, showRemaining = false): HTMLElement => {
   const node = el('div', 'bx-window');
   const label = windowLabel(window);
+  const percent = showRemaining ? window.remainingPercent : window.usedPercent;
+  const roundedPercent = Math.round(percent);
   node.dataset.tone = window.usedPercent >= 90 ? 'error' : window.usedPercent >= 70 ? 'warning' : 'normal';
   const row = el('div', 'bx-window-head');
-  row.append(el('span', 'bx-window-label', label), el('span', 'bx-percent', t('已用 {percent}%', { percent: Math.round(window.usedPercent) })));
+  row.append(el('span', 'bx-window-label', label), el('span', 'bx-percent', showRemaining
+    ? `${roundedPercent}%`
+    : t('已用 {percent}%', { percent: roundedPercent })));
   const track = el('div', 'bx-track');
   track.setAttribute('role', 'progressbar');
-  track.setAttribute('aria-label', t('{label}已用额度', { label }));
+  track.setAttribute('aria-label', showRemaining ? t('{label}额度', { label }) : t('{label}已用额度', { label }));
   track.setAttribute('aria-valuemin', '0');
   track.setAttribute('aria-valuemax', '100');
-  track.setAttribute('aria-valuenow', String(Math.round(window.usedPercent)));
+  track.setAttribute('aria-valuenow', String(roundedPercent));
   const fill = el('div', 'bx-fill');
-  fill.style.width = `${Math.max(0, Math.min(100, window.usedPercent))}%`;
+  fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
   track.append(fill);
   const foot = el('div', 'bx-window-foot');
   const detail = serverText(window.detail);
@@ -951,11 +956,13 @@ const renderStatusProvider = (provider: Provider): HTMLElement => {
   if (headTitle) head.title = headTitle;
   node.append(head);
 
+  const showRemaining = isKimiProvider(provider);
   for (const window of provider.windows) {
     const reset = formatReset(window.resetAt, locale, Date.now(), t);
     const compactReset = formatStatusReset(window.resetAt, locale);
     const tone = window.usedPercent >= 80 ? 'error' : window.usedPercent >= 50 ? 'warning' : undefined;
-    node.append(statusRow(windowLabel(window), `${Math.round(window.usedPercent)}%`, {
+    const percent = Math.round(showRemaining ? window.remainingPercent : window.usedPercent);
+    node.append(statusRow(windowLabel(window), `${percent}%`, {
       reset: compactReset ?? undefined,
       tone,
       title: [serverText(window.detail), reset].filter(Boolean).join(' · ') || undefined,
@@ -1010,7 +1017,8 @@ const renderProvider = (provider: Provider): HTMLElement => {
   if (detail) node.append(el('p', 'bx-detail', detail));
   if (provider.windows.length) {
     const windows = el('div', 'bx-windows');
-    windows.append(...provider.windows.map(renderWindow));
+    const showRemaining = isKimiProvider(provider);
+    windows.append(...provider.windows.map((window) => renderWindow(window, showRemaining)));
     node.append(windows);
   }
   if (!provider.ok) {
